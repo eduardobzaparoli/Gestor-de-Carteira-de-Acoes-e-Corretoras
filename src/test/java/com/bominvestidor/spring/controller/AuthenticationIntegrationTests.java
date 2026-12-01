@@ -169,6 +169,38 @@ class AuthenticationIntegrationTests {
 	}
 
 	@Test
+	void temporarilyLocksLoginAfterFiveWrongPasswords() throws Exception {
+		register("Investidor", "investidor@example.com", "password123");
+		String existingToken = loginAndGetToken("investidor@example.com", "password123");
+		for (int attempt = 0; attempt < 4; attempt++) {
+			mockMvc.perform(post("/api/auth/login")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(objectMapper.writeValueAsString(Map.of(
+							"email", "investidor@example.com", "password", "wrong-password"))))
+					.andExpect(status().isUnauthorized())
+					.andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
+		}
+		mockMvc.perform(post("/api/auth/login")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(Map.of(
+						"email", "investidor@example.com", "password", "wrong-password"))))
+				.andExpect(status().isTooManyRequests())
+				.andExpect(jsonPath("$.code").value("LOGIN_TEMPORARILY_LOCKED"));
+		mockMvc.perform(post("/api/auth/login")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(Map.of(
+						"email", "investidor@example.com", "password", "password123"))))
+				.andExpect(status().isTooManyRequests())
+				.andExpect(jsonPath("$.code").value("LOGIN_TEMPORARILY_LOCKED"));
+
+		var persisted = userRepository.findByEmail("investidor@example.com").orElseThrow();
+		assertEquals(5, persisted.getFailedLoginAttempts());
+		org.junit.jupiter.api.Assertions.assertNotNull(persisted.getLoginLockedUntil());
+		mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + existingToken))
+				.andExpect(status().isOk());
+	}
+
+	@Test
 	void rejectsMissingInvalidExpiredTokensAndInsufficientRoleAsJson() throws Exception {
 		mockMvc.perform(get("/api/auth/me"))
 				.andExpect(status().isUnauthorized())

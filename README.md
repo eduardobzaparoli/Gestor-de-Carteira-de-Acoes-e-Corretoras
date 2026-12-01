@@ -27,6 +27,8 @@ O projeto é formado por uma API REST em Java e Spring Boot, uma interface React
 - [Fluxo de desenvolvimento](#fluxo-de-desenvolvimento)
 - [Documentação complementar](#documentação-complementar)
 
+Para demonstrar os requisitos de autenticação, papéis e testes das Aulas 13 a 15, consulte [Validação das Aulas 13 a 15](docs/validacao-aulas-13-15.md).
+
 ## Visão geral
 
 O Bom Investidor ajuda um investidor a organizar seus ativos em múltiplas carteiras e corretoras. Os dados de cada investidor são isolados e as informações de mercado são obtidas por integrações específicas para Brasil e Estados Unidos.
@@ -638,7 +640,7 @@ O JWT contém somente claims técnicos (`iss`, `sub`, `iat`, `exp`) e o papel ne
 1. Faça login com credenciais válidas e confirme `200`, `tokenType: Bearer` e `expiresAt`.
 2. Chame `GET /api/auth/me` com `Authorization: Bearer <token>` e confirme `200`.
 3. Repita sem o cabeçalho, com token malformado ou alterando um caractere da assinatura e confirme `401` em JSON.
-4. Use senha incorreta e confirme `401 INVALID_CREDENTIALS`.
+4. Use senha incorreta e confirme `401 INVALID_CREDENTIALS` nas primeiras quatro tentativas. Na quinta, confirme `429 LOGIN_TEMPORARILY_LOCKED`: o login fica bloqueado por 15 minutos, mesmo com a senha correta. Uma redefinição administrativa de senha libera a conta antes desse prazo.
 5. Use um token expirado e confirme `401`; esse cenário também é coberto automaticamente pela suíte de integração.
 6. Com um investidor autenticado, chame uma rota `/api/admin/**` e confirme `403` em JSON.
 

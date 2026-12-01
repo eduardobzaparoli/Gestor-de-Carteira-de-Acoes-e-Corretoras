@@ -15,6 +15,8 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -103,6 +105,42 @@ class AdminUserServiceTests {
 		passwordService.resetPassword(userId, new AdminUserPasswordRequest("new-password"));
 
 		assertTrue(bcrypt.matches("new-password", investor.getPasswordHash()));
+	}
+
+	@Test
+	void resettingPasswordAlsoUnlocksLogin() {
+		UUID userId = UUID.randomUUID();
+		UserEntity investor = user(userId, UserRole.INVESTOR, UserStatus.ACTIVE);
+		investor.recordLoginFailure(5, NOW.plusSeconds(900));
+		when(users.findById(userId)).thenReturn(Optional.of(investor));
+		when(passwordEncoder.encode("new-password")).thenReturn("encoded-password");
+
+		service.resetPassword(userId, new AdminUserPasswordRequest("new-password"));
+
+		assertEquals(0, investor.getFailedLoginAttempts());
+		org.junit.jupiter.api.Assertions.assertNull(investor.getLoginLockedUntil());
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = {7, 73})
+	void rejectsPasswordOutsideAllowedLengthWithoutSaving(int length) {
+		assertThrows(com.bominvestidor.spring.exception.InvalidUserDataException.class,
+				() -> service.resetPassword(UUID.randomUUID(), new AdminUserPasswordRequest("a".repeat(length))));
+		verifyNoInteractions(users, passwordEncoder);
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = {8, 72})
+	void acceptsPasswordAtAllowedLengthBoundaries(int length) {
+		UUID userId = UUID.randomUUID();
+		UserEntity investor = user(userId, UserRole.INVESTOR, UserStatus.ACTIVE);
+		when(users.findById(userId)).thenReturn(Optional.of(investor));
+		when(passwordEncoder.encode("a".repeat(length))).thenReturn("encoded-password");
+
+		service.resetPassword(userId, new AdminUserPasswordRequest("a".repeat(length)));
+
+		assertEquals("encoded-password", investor.getPasswordHash());
+		org.mockito.Mockito.verify(users).saveAndFlush(investor);
 	}
 
 	@Test

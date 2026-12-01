@@ -1,6 +1,7 @@
 package com.bominvestidor.spring.service.auth;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
@@ -26,6 +27,7 @@ import com.bominvestidor.spring.exception.AccountInactiveException;
 import com.bominvestidor.spring.exception.DuplicateEmailException;
 import com.bominvestidor.spring.exception.InvalidCredentialsException;
 import com.bominvestidor.spring.exception.InvalidUserDataException;
+import com.bominvestidor.spring.exception.LoginTemporarilyLockedException;
 import com.bominvestidor.spring.mapper.user.UserMapper;
 import com.bominvestidor.spring.repository.user.UserRepository;
 import com.bominvestidor.spring.security.IssuedToken;
@@ -37,6 +39,8 @@ public class AuthService {
 
 	private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
 	private static final String EMAIL_UNIQUE_CONSTRAINT = "uk_users_email";
+	private static final int MAX_FAILED_LOGIN_ATTEMPTS = 5;
+	private static final Duration LOGIN_LOCK_DURATION = Duration.ofMinutes(15);
 
 	private final UserRepository userRepository;
 	private final UserMapper userMapper;
@@ -88,15 +92,33 @@ public class AuthService {
 		}
 	}
 
-	@Transactional(readOnly = true)
+	@Transactional(noRollbackFor = { InvalidCredentialsException.class, LoginTemporarilyLockedException.class })
 	public AuthenticationResponse login(LoginRequest request) {
 		String email = normalizer.normalizeEmail(request.email());
-		User user = userRepository.findByEmail(email)
-				.map(userMapper::toDomain)
-				.filter(found -> passwordEncoder.matches(request.password(), found.passwordHash()))
-				.orElseThrow(InvalidCredentialsException::new);
+		UserEntity entity = userRepository.findByEmailForUpdate(email).orElseThrow(InvalidCredentialsException::new);
+		Instant now = clock.instant();
+		Instant lockedUntil = entity.getLoginLockedUntil();
+		if (lockedUntil != null && now.isBefore(lockedUntil)) {
+			throw new LoginTemporarilyLockedException();
+		}
+		if (!passwordEncoder.matches(request.password(), entity.getPasswordHash())) {
+			int previousAttempts = lockedUntil == null ? entity.getFailedLoginAttempts() : 0;
+			int failedAttempts = previousAttempts + 1;
+			Instant newLock = failedAttempts >= MAX_FAILED_LOGIN_ATTEMPTS ? now.plus(LOGIN_LOCK_DURATION) : null;
+			entity.recordLoginFailure(failedAttempts, newLock);
+			userRepository.saveAndFlush(entity);
+			if (newLock != null) {
+				throw new LoginTemporarilyLockedException();
+			}
+			throw new InvalidCredentialsException();
+		}
+		User user = userMapper.toDomain(entity);
 		if (user.status() == UserStatus.INACTIVE) {
 			throw new AccountInactiveException();
+		}
+		if (entity.getFailedLoginAttempts() > 0 || lockedUntil != null) {
+			entity.clearLoginFailures();
+			userRepository.saveAndFlush(entity);
 		}
 		IssuedToken issuedToken = jwtTokenService.issue(user);
 

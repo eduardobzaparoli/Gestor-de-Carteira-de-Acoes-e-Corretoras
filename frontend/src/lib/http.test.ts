@@ -5,6 +5,7 @@ test.each([
   ["BROKERAGE_HAS_PORTFOLIOS", "vinculada a uma carteira"],
   ["TRANSACTION_CANNOT_BE_EDITED", "pendentes podem ser editados"],
   ["INSUFFICIENT_ASSET_QUANTITY", "supera o saldo disponível"],
+  ["LOGIN_TEMPORARILY_LOCKED", "Aguarde 15 minutos"],
 ])("traduz o erro %s para português", (code, expected) => {
   const error = new ApiError({
     status: 409,

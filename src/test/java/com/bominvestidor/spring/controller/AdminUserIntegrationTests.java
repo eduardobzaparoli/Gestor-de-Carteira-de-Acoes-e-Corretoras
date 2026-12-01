@@ -143,6 +143,8 @@ class AdminUserIntegrationTests {
 
 		mockMvc.perform(get("/api/admin/users").header("Authorization", bearer(investorToken)))
 				.andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+		mockMvc.perform(get("/api/portfolios").header("Authorization", bearer(adminToken)))
+				.andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
 		mockMvc.perform(delete("/api/admin/users/{id}", admin.getId()).header("Authorization", bearer(adminToken)))
 				.andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CANNOT_DEACTIVATE_SELF"));
 

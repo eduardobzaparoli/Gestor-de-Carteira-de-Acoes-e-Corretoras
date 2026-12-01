@@ -132,6 +132,8 @@ export const apiMessage = (error: unknown) => {
     NETWORK_ERROR:
       "A API não está acessível. Verifique se o backend está em execução.",
     INVALID_CREDENTIALS: "E-mail ou senha incorretos.",
+    LOGIN_TEMPORARILY_LOCKED:
+      "Muitas tentativas de senha. Aguarde 15 minutos e tente novamente.",
     ACCOUNT_INACTIVE: "Esta conta está inativa.",
     EMAIL_ALREADY_REGISTERED: "Este e-mail já está cadastrado.",
     INSUFFICIENT_POSITION: "A quantidade de venda supera o saldo disponível.",

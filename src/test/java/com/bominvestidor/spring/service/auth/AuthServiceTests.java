@@ -2,6 +2,7 @@ package com.bominvestidor.spring.service.auth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -35,6 +36,7 @@ import com.bominvestidor.spring.exception.AuthenticatedUserNotFoundException;
 import com.bominvestidor.spring.exception.DuplicateEmailException;
 import com.bominvestidor.spring.exception.InvalidCredentialsException;
 import com.bominvestidor.spring.exception.InvalidUserDataException;
+import com.bominvestidor.spring.exception.LoginTemporarilyLockedException;
 import com.bominvestidor.spring.mapper.user.UserMapper;
 import com.bominvestidor.spring.repository.user.UserRepository;
 import com.bominvestidor.spring.security.IssuedToken;
@@ -59,13 +61,7 @@ class AuthServiceTests {
 
 	@BeforeEach
 	void setUp() {
-		authService = new AuthService(
-				userRepository,
-				new UserMapper(),
-				new UserDataNormalizer(),
-				passwordEncoder,
-				jwtTokenService,
-				Clock.fixed(NOW, ZoneOffset.UTC));
+		authService = serviceAt(NOW);
 	}
 
 	@Test
@@ -124,7 +120,7 @@ class AuthServiceTests {
 	@Test
 	void authenticatesValidCredentials() {
 		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
-		when(userRepository.findByEmail("investidor@example.com")).thenReturn(Optional.of(entity));
+		when(userRepository.findByEmailForUpdate("investidor@example.com")).thenReturn(Optional.of(entity));
 		when(passwordEncoder.matches("password123", "encoded-password")).thenReturn(true);
 		when(jwtTokenService.issue(any())).thenReturn(new IssuedToken("signed-token", NOW.plusSeconds(900)));
 
@@ -139,15 +135,101 @@ class AuthServiceTests {
 
 	@Test
 	void usesSameExceptionForUnknownEmailAndWrongPassword() {
-		when(userRepository.findByEmail("unknown@example.com")).thenReturn(Optional.empty());
+		when(userRepository.findByEmailForUpdate("unknown@example.com")).thenReturn(Optional.empty());
 		assertThrows(InvalidCredentialsException.class,
 				() -> authService.login(new LoginRequest("unknown@example.com", "password123")));
 
 		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
-		when(userRepository.findByEmail("investidor@example.com")).thenReturn(Optional.of(entity));
+		when(userRepository.findByEmailForUpdate("investidor@example.com")).thenReturn(Optional.of(entity));
 		when(passwordEncoder.matches("wrong-password", "encoded-password")).thenReturn(false);
 		assertThrows(InvalidCredentialsException.class,
 				() -> authService.login(new LoginRequest("investidor@example.com", "wrong-password")));
+	}
+
+	@Test
+	void recordsFirstWrongPasswordForExistingAccount() {
+		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
+		when(userRepository.findByEmailForUpdate(entity.getEmail())).thenReturn(Optional.of(entity));
+		when(passwordEncoder.matches("wrong-password", entity.getPasswordHash())).thenReturn(false);
+
+		assertThrows(InvalidCredentialsException.class,
+				() -> authService.login(new LoginRequest(entity.getEmail(), "wrong-password")));
+
+		assertEquals(1, entity.getFailedLoginAttempts());
+		verify(userRepository).saveAndFlush(entity);
+	}
+
+	@Test
+	void locksAccountAfterFifthWrongPassword() {
+		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
+		when(userRepository.findByEmailForUpdate(entity.getEmail())).thenReturn(Optional.of(entity));
+		when(passwordEncoder.matches("wrong-password", entity.getPasswordHash())).thenReturn(false);
+		LoginRequest request = new LoginRequest(entity.getEmail(), "wrong-password");
+
+		for (int attempt = 0; attempt < 4; attempt++) {
+			assertThrows(InvalidCredentialsException.class, () -> authService.login(request));
+		}
+		assertThrows(LoginTemporarilyLockedException.class, () -> authService.login(request));
+
+		assertEquals(5, entity.getFailedLoginAttempts());
+		assertEquals(NOW.plusSeconds(900), entity.getLoginLockedUntil());
+	}
+
+	@Test
+	void rejectsCorrectPasswordWhileLockedWithoutExtendingDeadline() {
+		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
+		entity.recordLoginFailure(5, NOW.plusSeconds(900));
+		when(userRepository.findByEmailForUpdate(entity.getEmail())).thenReturn(Optional.of(entity));
+
+		assertThrows(LoginTemporarilyLockedException.class,
+				() -> authService.login(new LoginRequest(entity.getEmail(), "password123")));
+
+		assertEquals(NOW.plusSeconds(900), entity.getLoginLockedUntil());
+		verify(userRepository, never()).saveAndFlush(any());
+	}
+
+	@Test
+	void allowsLoginAtUnlockTimeAndClearsFailedAttempts() {
+		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
+		entity.recordLoginFailure(5, NOW.plusSeconds(900));
+		when(userRepository.findByEmailForUpdate(entity.getEmail())).thenReturn(Optional.of(entity));
+		when(passwordEncoder.matches("password123", "encoded-password")).thenReturn(true);
+		when(jwtTokenService.issue(any())).thenReturn(new IssuedToken("signed-token", NOW.plusSeconds(1800)));
+
+		var response = serviceAt(NOW.plusSeconds(900)).login(new LoginRequest(entity.getEmail(), "password123"));
+
+		assertEquals("signed-token", response.token());
+		assertEquals(0, entity.getFailedLoginAttempts());
+		assertNull(entity.getLoginLockedUntil());
+		verify(userRepository).saveAndFlush(entity);
+	}
+
+	@Test
+	void startsNewFailureCountAfterLockExpires() {
+		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
+		entity.recordLoginFailure(5, NOW.plusSeconds(900));
+		when(userRepository.findByEmailForUpdate(entity.getEmail())).thenReturn(Optional.of(entity));
+		when(passwordEncoder.matches("wrong-password", "encoded-password")).thenReturn(false);
+
+		assertThrows(InvalidCredentialsException.class,
+				() -> serviceAt(NOW.plusSeconds(900)).login(new LoginRequest(entity.getEmail(), "wrong-password")));
+
+		assertEquals(1, entity.getFailedLoginAttempts());
+		assertNull(entity.getLoginLockedUntil());
+	}
+
+	@Test
+	void successfulLoginClearsPreviousFailures() {
+		UserEntity entity = userEntity("investidor@example.com", "encoded-password");
+		entity.recordLoginFailure(4, null);
+		when(userRepository.findByEmailForUpdate(entity.getEmail())).thenReturn(Optional.of(entity));
+		when(passwordEncoder.matches("password123", "encoded-password")).thenReturn(true);
+		when(jwtTokenService.issue(any())).thenReturn(new IssuedToken("signed-token", NOW.plusSeconds(900)));
+
+		authService.login(new LoginRequest(entity.getEmail(), "password123"));
+
+		assertEquals(0, entity.getFailedLoginAttempts());
+		verify(userRepository).saveAndFlush(entity);
 	}
 
 	@Test
@@ -271,5 +353,10 @@ class AuthServiceTests {
 
 	private UserEntity userEntity(String email, String passwordHash) {
 		return new UserEntity(UUID.randomUUID(), "Investidor", email, passwordHash, UserRole.INVESTOR, NOW, NOW);
+	}
+
+	private AuthService serviceAt(Instant instant) {
+		return new AuthService(userRepository, new UserMapper(), new UserDataNormalizer(), passwordEncoder,
+				jwtTokenService, Clock.fixed(instant, ZoneOffset.UTC));
 	}
 }

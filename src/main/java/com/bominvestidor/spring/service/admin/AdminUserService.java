@@ -85,6 +85,7 @@ public class AdminUserService {
 		validatePassword(request.password());
 		UserEntity user = findEntity(userId);
 		user.changePassword(passwordEncoder.encode(request.password()));
+		user.clearLoginFailures();
 		userRepository.saveAndFlush(user);
 	}
 
