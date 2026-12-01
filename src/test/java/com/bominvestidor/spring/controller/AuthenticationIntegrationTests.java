@@ -19,6 +19,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.context.ActiveProfiles;
@@ -39,6 +40,7 @@ import tools.jackson.databind.ObjectMapper;
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class AuthenticationIntegrationTests {
+	private static final String TEST_ISSUER = "bom-investidor-test";
 
 	@Autowired
 	private MockMvc mockMvc;
@@ -63,6 +65,9 @@ class AuthenticationIntegrationTests {
 
 	@Autowired
 	private JwtEncoder jwtEncoder;
+
+	@Autowired
+	private JwtDecoder jwtDecoder;
 
 	@BeforeEach
 	void clearUsers() {
@@ -124,6 +129,7 @@ class AuthenticationIntegrationTests {
 	void logsInAndReturnsAuthenticatedIdentity() throws Exception {
 		register("Investidor", "investidor@example.com", "password123");
 		String token = loginAndGetToken(" INVESTIDOR@EXAMPLE.COM ", "password123");
+		assertEquals(TEST_ISSUER, jwtDecoder.decode(token).getClaimAsString("iss"));
 
 		mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + token))
 				.andExpect(status().isOk())
@@ -131,6 +137,20 @@ class AuthenticationIntegrationTests {
 				.andExpect(jsonPath("$.email").value("investidor@example.com"))
 				.andExpect(jsonPath("$.role").value("INVESTOR"))
 				.andExpect(jsonPath("$.passwordHash").doesNotExist());
+	}
+
+	@Test
+	void rejectsTamperedSignatureAndUnexpectedIssuer() throws Exception {
+		register("Investidor", "investidor@example.com", "password123");
+		String token = loginAndGetToken("investidor@example.com", "password123");
+
+		mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + tamperSignature(token)))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
+
+		mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + tokenWithIssuer("another-issuer")))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
 	}
 
 	@Test
@@ -146,6 +166,38 @@ class AuthenticationIntegrationTests {
 		assertEquals(401, wrongPassword.getResponse().getStatus());
 		assertEquals(unknownBody.get("code"), wrongBody.get("code"));
 		assertEquals(unknownBody.get("message"), wrongBody.get("message"));
+	}
+
+	@Test
+	void temporarilyLocksLoginAfterFiveWrongPasswords() throws Exception {
+		register("Investidor", "investidor@example.com", "password123");
+		String existingToken = loginAndGetToken("investidor@example.com", "password123");
+		for (int attempt = 0; attempt < 4; attempt++) {
+			mockMvc.perform(post("/api/auth/login")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(objectMapper.writeValueAsString(Map.of(
+							"email", "investidor@example.com", "password", "wrong-password"))))
+					.andExpect(status().isUnauthorized())
+					.andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
+		}
+		mockMvc.perform(post("/api/auth/login")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(Map.of(
+						"email", "investidor@example.com", "password", "wrong-password"))))
+				.andExpect(status().isTooManyRequests())
+				.andExpect(jsonPath("$.code").value("LOGIN_TEMPORARILY_LOCKED"));
+		mockMvc.perform(post("/api/auth/login")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(Map.of(
+						"email", "investidor@example.com", "password", "password123"))))
+				.andExpect(status().isTooManyRequests())
+				.andExpect(jsonPath("$.code").value("LOGIN_TEMPORARILY_LOCKED"));
+
+		var persisted = userRepository.findByEmail("investidor@example.com").orElseThrow();
+		assertEquals(5, persisted.getFailedLoginAttempts());
+		org.junit.jupiter.api.Assertions.assertNotNull(persisted.getLoginLockedUntil());
+		mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + existingToken))
+				.andExpect(status().isOk());
 	}
 
 	@Test
@@ -220,6 +272,7 @@ class AuthenticationIntegrationTests {
 	private String expiredInvestorToken() {
 		Instant now = Instant.now();
 		JwtClaimsSet claims = JwtClaimsSet.builder()
+				.issuer(TEST_ISSUER)
 				.subject(UUID.randomUUID().toString())
 				.issuedAt(now.minusSeconds(7200))
 				.expiresAt(now.minusSeconds(3600))
@@ -227,5 +280,24 @@ class AuthenticationIntegrationTests {
 				.build();
 		JwsHeader headers = JwsHeader.with(MacAlgorithm.HS256).build();
 		return jwtEncoder.encode(JwtEncoderParameters.from(headers, claims)).getTokenValue();
+	}
+
+	private String tokenWithIssuer(String issuer) {
+		Instant now = Instant.now();
+		JwtClaimsSet claims = JwtClaimsSet.builder()
+				.issuer(issuer)
+				.subject(UUID.randomUUID().toString())
+				.issuedAt(now)
+				.expiresAt(now.plusSeconds(900))
+				.claim("role", "INVESTOR")
+				.build();
+		JwsHeader headers = JwsHeader.with(MacAlgorithm.HS256).build();
+		return jwtEncoder.encode(JwtEncoderParameters.from(headers, claims)).getTokenValue();
+	}
+
+	private String tamperSignature(String token) {
+		int signatureStart = token.lastIndexOf('.') + 1;
+		char replacement = token.charAt(signatureStart) == 'A' ? 'B' : 'A';
+		return token.substring(0, signatureStart) + replacement + token.substring(signatureStart + 1);
 	}
 }

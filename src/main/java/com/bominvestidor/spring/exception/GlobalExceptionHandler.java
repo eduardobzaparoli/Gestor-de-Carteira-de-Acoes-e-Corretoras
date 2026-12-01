@@ -229,6 +229,13 @@ public class GlobalExceptionHandler {
 		return response(HttpStatus.UNAUTHORIZED, code, exception.getMessage(), request.getRequestURI(), List.of());
 	}
 
+	@ExceptionHandler(LoginTemporarilyLockedException.class)
+	ResponseEntity<ApiErrorResponse> handleLoginTemporarilyLocked(LoginTemporarilyLockedException exception,
+			HttpServletRequest request) {
+		return response(HttpStatus.TOO_MANY_REQUESTS, "LOGIN_TEMPORARILY_LOCKED", exception.getMessage(),
+				request.getRequestURI(), List.of());
+	}
+
 	@ExceptionHandler(Exception.class)
 	ResponseEntity<ApiErrorResponse> handleUnexpected(Exception exception, HttpServletRequest request) {
 		LOGGER.error("Unexpected request failure", exception);

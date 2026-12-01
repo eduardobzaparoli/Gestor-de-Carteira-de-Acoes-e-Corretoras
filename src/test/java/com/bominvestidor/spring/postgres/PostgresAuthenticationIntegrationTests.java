@@ -23,12 +23,14 @@ import com.bominvestidor.spring.dto.auth.RegisterRequest;
 import com.bominvestidor.spring.dto.auth.UpdateProfileRequest;
 import com.bominvestidor.spring.dto.user.PublicUserResponse;
 import com.bominvestidor.spring.exception.DuplicateEmailException;
+import com.bominvestidor.spring.exception.InvalidCredentialsException;
 import com.bominvestidor.spring.repository.user.UserRepository;
 import com.bominvestidor.spring.service.auth.AuthService;
 
 @SpringBootTest(properties = {
 		"app.security.jwt.secret=test-only-secret-key-with-at-least-32-bytes",
-		"app.security.jwt.expiration=PT15M"
+		"app.security.jwt.expiration=PT15M",
+		"app.security.jwt.issuer=bom-investidor-test"
 })
 @ActiveProfiles("postgres")
 @EnabledIfSystemProperty(named = "runPostgresTests", matches = "true")
@@ -101,6 +103,35 @@ class PostgresAuthenticationIntegrationTests {
 			userRepository.deleteById(first.id());
 			userRepository.deleteById(second.id());
 		}
+	}
+
+	@Test
+	void concurrentWrongPasswordsAreCountedWithoutLostUpdates() throws Exception {
+		String email = "postgres-login-" + UUID.randomUUID() + "@example.com";
+		PublicUserResponse registered = authService.register(new RegisterRequest("Login Test", email, "password123"));
+		var executor = Executors.newFixedThreadPool(3);
+		CountDownLatch start = new CountDownLatch(1);
+		try {
+			var first = executor.submit(() -> rejectWrongPasswordAfter(start, email));
+			var second = executor.submit(() -> rejectWrongPasswordAfter(start, email));
+			var third = executor.submit(() -> rejectWrongPasswordAfter(start, email));
+			start.countDown();
+			assertEquals("REJECTED", first.get());
+			assertEquals("REJECTED", second.get());
+			assertEquals("REJECTED", third.get());
+			assertEquals(3, userRepository.findById(registered.id()).orElseThrow().getFailedLoginAttempts());
+		}
+		finally {
+			executor.shutdownNow();
+			userRepository.deleteById(registered.id());
+		}
+	}
+
+	private String rejectWrongPasswordAfter(CountDownLatch start, String email) throws Exception {
+		start.await();
+		assertThrows(InvalidCredentialsException.class,
+				() -> authService.login(new LoginRequest(email, "wrong-password")));
+		return "REJECTED";
 	}
 
 	private String updateProfileAfter(CountDownLatch start, UUID userId, String name, String email) throws Exception {

@@ -1,6 +1,7 @@
 package com.bominvestidor.spring.migration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.sql.Connection;
@@ -20,7 +21,7 @@ class UserStatusMigrationTest {
         String databaseUrl = databaseUrl("empty-schema");
 
         MigrateResult firstMigration = migrate(databaseUrl);
-        assertEquals(2, firstMigration.migrationsExecuted);
+        assertEquals(3, firstMigration.migrationsExecuted);
 
         try (Connection connection = DriverManager.getConnection(databaseUrl, "sa", "");
                 Statement statement = connection.createStatement()) {
@@ -36,6 +37,12 @@ class UserStatusMigrationTest {
                     SELECT COUNT(*)
                     FROM information_schema.columns
                     WHERE table_schema = 'PUBLIC' AND table_name = 'USERS' AND column_name = 'STATUS'
+                    """));
+            assertEquals(2, queryCount(statement, """
+                    SELECT COUNT(*)
+                    FROM information_schema.columns
+                    WHERE table_schema = 'PUBLIC' AND table_name = 'USERS'
+                      AND column_name IN ('FAILED_LOGIN_ATTEMPTS', 'LOGIN_LOCKED_UNTIL')
                     """));
             assertEquals(1, queryCount(statement, """
                     SELECT COUNT(*)
@@ -72,7 +79,7 @@ class UserStatusMigrationTest {
         try (Connection connection = DriverManager.getConnection(databaseUrl, "sa", "");
                 Statement statement = connection.createStatement()) {
             assertEquals(1, queryCount(statement, "SELECT COUNT(*) FROM users"));
-            assertEquals(3, queryCount(statement, "SELECT COUNT(*) FROM \"flyway_schema_history\""));
+            assertEquals(4, queryCount(statement, "SELECT COUNT(*) FROM \"flyway_schema_history\""));
             assertEquals(1, queryCount(statement, """
                     SELECT COUNT(*) FROM "flyway_schema_history"
                     WHERE "type" = 'TABLE' AND "success" = TRUE
@@ -92,14 +99,16 @@ class UserStatusMigrationTest {
 
         MigrateResult firstMigration = migrate(databaseUrl);
         MigrateResult secondMigration = migrate(databaseUrl);
-        assertEquals(2, firstMigration.migrationsExecuted);
+        assertEquals(3, firstMigration.migrationsExecuted);
         assertEquals(0, secondMigration.migrationsExecuted);
 
         try (Connection connection = DriverManager.getConnection(databaseUrl, "sa", "");
                 Statement statement = connection.createStatement();
-                ResultSet resultSet = statement.executeQuery("SELECT status FROM users")) {
+                ResultSet resultSet = statement.executeQuery("SELECT status, failed_login_attempts, login_locked_until FROM users")) {
             resultSet.next();
             assertEquals("ACTIVE", resultSet.getString("status"));
+            assertEquals(0, resultSet.getInt("failed_login_attempts"));
+            assertNull(resultSet.getTimestamp("login_locked_until"));
         }
 
         try (Connection connection = DriverManager.getConnection(databaseUrl, "sa", "");

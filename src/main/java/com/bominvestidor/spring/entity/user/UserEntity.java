@@ -47,6 +47,12 @@ public class UserEntity {
 	@Column(name = "updated_at", nullable = false)
 	private Instant updatedAt;
 
+	@Column(name = "failed_login_attempts", nullable = false)
+	private int failedLoginAttempts;
+
+	@Column(name = "login_locked_until")
+	private Instant loginLockedUntil;
+
 	protected UserEntity() {
 	}
 
@@ -113,11 +119,14 @@ public class UserEntity {
 		return status;
 	}
 
-	public void update(String name, String email, String passwordHash, UserRole role) {
+	public void updateAdministrativeProfile(String name, String email, UserRole role) {
 		this.name = name;
 		this.email = email;
-		this.passwordHash = passwordHash;
 		this.role = role;
+	}
+
+	public void changePassword(String passwordHash) {
+		this.passwordHash = passwordHash;
 	}
 
 	public void updateProfile(String name, String email, String passwordHash) {
@@ -136,5 +145,23 @@ public class UserEntity {
 
 	public Instant getUpdatedAt() {
 		return updatedAt;
+	}
+
+	public int getFailedLoginAttempts() {
+		return failedLoginAttempts;
+	}
+
+	public Instant getLoginLockedUntil() {
+		return loginLockedUntil;
+	}
+
+	public void recordLoginFailure(int failedLoginAttempts, Instant loginLockedUntil) {
+		this.failedLoginAttempts = failedLoginAttempts;
+		this.loginLockedUntil = loginLockedUntil;
+	}
+
+	public void clearLoginFailures() {
+		failedLoginAttempts = 0;
+		loginLockedUntil = null;
 	}
 }

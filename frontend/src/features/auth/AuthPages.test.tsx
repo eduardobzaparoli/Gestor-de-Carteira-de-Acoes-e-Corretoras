@@ -43,6 +43,29 @@ test("autentica e direciona o investidor", async () => {
   });
 });
 
+test("informa bloqueio temporário após muitas senhas incorretas", async () => {
+  server.use(
+    http.post("*/api/auth/login", () =>
+      HttpResponse.json(
+        {
+          status: 429,
+          code: "LOGIN_TEMPORARILY_LOCKED",
+          message: "Too many login attempts",
+        },
+        { status: 429 },
+      ),
+    ),
+  );
+  renderApp(<LoginPage />, "/login");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("E-mail"), "ana@example.com");
+  await user.type(screen.getByLabelText("Senha"), "wrong-password");
+  await user.click(screen.getByRole("button", { name: /entrar/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Aguarde 15 minutos",
+  );
+});
+
 test("apresenta erros de campos no cadastro", async () => {
   renderApp(<RegisterPage />, "/cadastro");
   const password = screen.getByLabelText("Senha");

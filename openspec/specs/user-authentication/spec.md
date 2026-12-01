@@ -78,10 +78,10 @@ O sistema SHALL disponibilizar `POST /api/auth/login` para autenticar um usuári
 - **THEN** o sistema responde com status `401` e código `ACCOUNT_INACTIVE`, sem emitir token
 
 ### Requirement: Autenticação stateless por JWT
-O sistema MUST validar assinatura, expiração, identidade e estado ativo da conta de tokens JWT em requisições protegidas, sem criar sessão no servidor. O papel persistido atualmente para a conta MUST ser a fonte de verdade para autorização, inclusive quando divergir do papel registrado em um token válido emitido anteriormente.
+O sistema MUST validar assinatura, expiração, emissor, identidade e estado ativo da conta de tokens JWT em requisições protegidas, sem criar sessão no servidor. Todo token emitido MUST identificar o emissor configurado, e somente tokens desse emissor SHALL ser aceitos. O papel persistido atualmente para a conta MUST ser a fonte de verdade para autorização, inclusive quando divergir do papel registrado em um token válido emitido anteriormente.
 
 #### Scenario: Token válido
-- **WHEN** uma requisição protegida apresenta um token Bearer válido e não expirado de uma conta ativa
+- **WHEN** uma requisição protegida apresenta um token Bearer válido, não expirado e emitido pelo emissor configurado para uma conta ativa
 - **THEN** o sistema autentica a identidade e disponibiliza seu identificador e o papel atual da conta durante a requisição
 
 #### Scenario: Papel alterado após a emissão do token
@@ -101,23 +101,47 @@ O sistema MUST validar assinatura, expiração, identidade e estado ativo da con
 - **THEN** o sistema rejeita o acesso com status `401` e resposta JSON
 
 #### Scenario: Token inválido ou expirado
-- **WHEN** uma requisição protegida apresenta token adulterado, malformado ou expirado
+- **WHEN** uma requisição protegida apresenta token com assinatura adulterada, malformado ou expirado
 - **THEN** o sistema rejeita o acesso com status `401` e resposta JSON sem revelar detalhes criptográficos
+
+#### Scenario: Token de outro emissor
+- **WHEN** uma requisição protegida apresenta token corretamente assinado e não expirado cujo emissor difere do emissor configurado
+- **THEN** o sistema rejeita o acesso com status `401` e resposta JSON sem revelar detalhes da validação
 
 #### Scenario: Token emitido antes da desativação
 - **WHEN** uma requisição protegida apresenta token válido de uma conta que foi desativada após a emissão
 - **THEN** o sistema rejeita o acesso com status `401` e código `ACCOUNT_INACTIVE`
 
 ### Requirement: Política padrão de acesso
-O sistema SHALL manter públicas somente as rotas de cadastro, login e infraestrutura explicitamente autorizadas; os demais endpoints SHALL exigir autenticação. Quando um endpoint exigir um papel que o usuário não possui, o sistema SHALL responder com status `403`.
+O sistema SHALL manter públicas somente as rotas de cadastro, login e infraestrutura explicitamente autorizadas; os demais endpoints SHALL exigir autenticação. As capacidades financeiras SHALL exigir o papel `INVESTOR` e continuar limitadas aos recursos pertencentes ao investidor autenticado. A gestão de usuários SHALL exigir o papel `ADMIN`, e administradores MUST NOT obter acesso às capacidades financeiras privadas. Quando uma identidade válida não possuir o papel exigido, o sistema SHALL responder `403` em JSON; quando não houver identidade válida, SHALL responder `401` em JSON.
 
 #### Scenario: Acesso a rota pública
 - **WHEN** uma pessoa não autenticada acessa cadastro ou login
 - **THEN** o sistema permite que a requisição seja processada
 
+#### Scenario: Requisição protegida sem identidade válida
+- **WHEN** uma pessoa acessa uma rota protegida sem um token Bearer válido
+- **THEN** o sistema responde `401` em JSON
+
+#### Scenario: Investidor acessa capacidade financeira
+- **WHEN** um investidor autenticado acessa uma capacidade financeira sobre recursos que lhe pertencem
+- **THEN** o sistema permite que a operação seja processada conforme as regras do domínio
+
 #### Scenario: Usuário autenticado sem papel suficiente
 - **WHEN** um investidor autenticado acessa uma rota reservada a administradores
-- **THEN** o sistema rejeita o acesso com status `403` e resposta JSON
+- **THEN** o sistema responde `403` em JSON
+
+#### Scenario: Administrador gerencia usuários
+- **WHEN** um administrador ativo acessa uma rota administrativa de usuários
+- **THEN** o sistema permite que a operação seja processada conforme as regras de gestão de contas
+
+#### Scenario: Administrador tenta acessar dados financeiros
+- **WHEN** um administrador autenticado acessa uma rota financeira reservada a investidores
+- **THEN** o sistema responde `403` em JSON sem consultar nem expor recursos financeiros
+
+#### Scenario: Investidor tenta acessar recurso financeiro de terceiro
+- **WHEN** um investidor autenticado referencia um recurso financeiro pertencente a outro investidor
+- **THEN** o sistema rejeita a operação conforme a política de propriedade do recurso e não expõe seus dados
 
 ### Requirement: Consulta da identidade autenticada
 O sistema SHALL disponibilizar `GET /api/auth/me` para retornar os dados públicos do usuário correspondente ao token válido apresentado.

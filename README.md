@@ -27,6 +27,8 @@ O projeto é formado por uma API REST em Java e Spring Boot, uma interface React
 - [Fluxo de desenvolvimento](#fluxo-de-desenvolvimento)
 - [Documentação complementar](#documentação-complementar)
 
+Para demonstrar os requisitos de autenticação, papéis e testes das Aulas 13 a 15, consulte [Validação das Aulas 13 a 15](docs/validacao-aulas-13-15.md).
+
 ## Visão geral
 
 O Bom Investidor ajuda um investidor a organizar seus ativos em múltiplas carteiras e corretoras. Os dados de cada investidor são isolados e as informações de mercado são obtidas por integrações específicas para Brasil e Estados Unidos.
@@ -295,6 +297,7 @@ No `.env`, substitua no mínimo:
 DB_USERNAME=postgres
 DB_PASSWORD=escolha-uma-senha-local-forte
 JWT_SECRET=escolha-um-segredo-local-com-pelo-menos-32-bytes
+JWT_ISSUER=bom-investidor-local
 ```
 
 Para dados reais de mercado:
@@ -421,6 +424,7 @@ Requer JDK 17. Na raiz do projeto:
 ```powershell
 $env:SPRING_PROFILES_ACTIVE = "h2"
 $env:JWT_SECRET = "seu-segredo-local-com-pelo-menos-32-bytes"
+$env:JWT_ISSUER = "bom-investidor-local"
 $env:CORS_ALLOWED_ORIGINS = "http://localhost:5173"
 .\mvnw.cmd spring-boot:run
 ```
@@ -443,6 +447,7 @@ $env:DB_URL = "jdbc:postgresql://localhost:5432/bominvestidor"
 $env:DB_USERNAME = "postgres"
 $env:DB_PASSWORD = "sua-senha-local"
 $env:JWT_SECRET = "seu-segredo-local-com-pelo-menos-32-bytes"
+$env:JWT_ISSUER = "bom-investidor-local"
 $env:CORS_ALLOWED_ORIGINS = "http://localhost:5173"
 $env:TWELVE_DATA_API_KEY = "sua-chave-twelve-data"
 $env:ALPHA_VANTAGE_API_KEY = "sua-chave-alpha-vantage"
@@ -525,6 +530,7 @@ Todos usam Flyway e `ddl-auto=validate`: migrations controlam o esquema e o Hibe
 | `DB_PASSWORD`              | Para PostgreSQL        | Senha sem valor padrão.                |
 | `POSTGRES_DB`              | No Compose             | Nome do banco; padrão `bominvestidor`. |
 | `JWT_SECRET`               | Sim                    | Segredo com pelo menos 32 bytes.       |
+| `JWT_ISSUER`               | Sim                    | Identificador do emissor dos tokens.   |
 | `JWT_EXPIRATION`           | Não                    | Duração ISO-8601; padrão `PT1H`.       |
 | `CORS_ALLOWED_ORIGINS`     | Para frontend separado | Origens separadas por vírgula.         |
 | `FRONTEND_PORT`            | Não                    | Porta do frontend; padrão `5173`.      |
@@ -627,18 +633,43 @@ Authorization: Bearer <token>
 
 A API não mantém sessão HTTP. Papéis e contas ativas continuam sendo validados.
 
+O JWT contém somente claims técnicos (`iss`, `sub`, `iat`, `exp`) e o papel necessário à autorização. Senhas, hashes, e-mail e informações financeiras não são incluídos: o payload pode ser decodificado por quem possui o token, mesmo que sua assinatura impeça alterações válidas.
+
+### Roteiro manual de autenticação
+
+1. Faça login com credenciais válidas e confirme `200`, `tokenType: Bearer` e `expiresAt`.
+2. Chame `GET /api/auth/me` com `Authorization: Bearer <token>` e confirme `200`.
+3. Repita sem o cabeçalho, com token malformado ou alterando um caractere da assinatura e confirme `401` em JSON.
+4. Use senha incorreta e confirme `401 INVALID_CREDENTIALS` nas primeiras quatro tentativas. Na quinta, confirme `429 LOGIN_TEMPORARILY_LOCKED`: o login fica bloqueado por 15 minutos, mesmo com a senha correta. Uma redefinição administrativa de senha libera a conta antes desse prazo.
+5. Use um token expirado e confirme `401`; esse cenário também é coberto automaticamente pela suíte de integração.
+6. Com um investidor autenticado, chame uma rota `/api/admin/**` e confirme `403` em JSON.
+
+`401 Unauthorized` significa que não há uma identidade válida para a requisição. `403 Forbidden` significa que a identidade é válida, mas não possui o papel necessário. Após a adoção de `JWT_ISSUER`, tokens emitidos anteriormente não possuem o claim `iss` e exigem novo login.
+
+### Matriz de acesso
+
+| Perfil     | Acesso permitido                                                                 | Acesso negado                                         |
+| ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Público    | Cadastro, login, documentação OpenAPI e health check.                            | Dados de usuários, carteiras e demais dados privados. |
+| `INVESTOR` | Próprio perfil, corretoras, ativos, carteiras, lançamentos e proventos próprios. | Administração e recursos financeiros de terceiros.    |
+| `ADMIN`    | Cadastro, consulta, edição, estado, papel e redefinição de senha dos usuários.   | Informações financeiras privadas dos investidores.    |
+
+A autorização é conferida tanto na configuração HTTP quanto nos controllers. O papel e o estado atual da conta são recarregados a cada requisição autenticada; portanto, promoção, rebaixamento ou desativação afetam também tokens emitidos anteriormente.
+
+Na administração, `PUT /api/admin/users/{id}` altera somente nome, e-mail e papel, preservando a senha atual. A redefinição é deliberadamente separada em `PUT /api/admin/users/{id}/password`, recebe apenas `password` entre 8 e 72 caracteres e retorna `204 No Content`. Respostas administrativas nunca incluem senha ou hash.
+
 ### Endpoints por domínio
 
-| Domínio       | Endpoints principais                                                                            |
-| ------------- | ----------------------------------------------------------------------------------------------- |
-| Autenticação  | `POST /api/auth/register`, `POST /api/auth/login`, `GET/PUT /api/auth/me`                       |
-| Administração | `GET/POST /api/admin/users`, `GET/PUT/DELETE /api/admin/users/{id}`, `POST .../{id}/reactivate` |
-| Corretoras    | consultas por CEP e CNPJ, `GET/POST /api/brokerages`, `DELETE /api/brokerages/{id}`             |
-| Ativos        | pesquisa, catálogo, cotação, atualização, câmbio e exclusão em `/api/assets`                    |
-| Carteiras     | `GET/POST /api/portfolios`, `GET/PUT/DELETE /api/portfolios/{id}`                               |
-| Lançamentos   | `GET/POST .../transactions`, `PUT/DELETE .../transactions/{id}`                                 |
-| Indicadores   | posições, valorização, evolução e câmbio sob `/api/portfolios/{id}`                             |
-| Proventos     | candidatos, confirmações, manual, histórico, resumo e cancelamento sob `.../income-events`      |
+| Domínio       | Endpoints principais                                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Autenticação  | `POST /api/auth/register`, `POST /api/auth/login`, `GET/PUT /api/auth/me`                                                |
+| Administração | `GET/POST /api/admin/users`, `GET/PUT/DELETE /api/admin/users/{id}`, `PUT .../{id}/password`, `POST .../{id}/reactivate` |
+| Corretoras    | consultas por CEP e CNPJ, `GET/POST /api/brokerages`, `DELETE /api/brokerages/{id}`                                      |
+| Ativos        | pesquisa, catálogo, cotação, atualização, câmbio e exclusão em `/api/assets`                                             |
+| Carteiras     | `GET/POST /api/portfolios`, `GET/PUT/DELETE /api/portfolios/{id}`                                                        |
+| Lançamentos   | `GET/POST .../transactions`, `PUT/DELETE .../transactions/{id}`                                                          |
+| Indicadores   | posições, valorização, evolução e câmbio sob `/api/portfolios/{id}`                                                      |
+| Proventos     | candidatos, confirmações, manual, histórico, resumo e cancelamento sob `.../income-events`                               |
 
 Use o Swagger como fonte do formato exato dos DTOs e parâmetros.
 
@@ -662,8 +693,31 @@ Clientes devem tomar decisões pelo campo `code`, não pelo texto da mensagem.
 ### Backend com H2
 
 ```powershell
+.\mvnw.cmd -Prelease-h2 clean verify
+```
+
+Esse comando executa os testes, gera o relatório JaCoCo e verifica os pisos de cobertura do backend:
+
+- linhas: 92%;
+- ramos: 68%.
+
+A linha de base que originou esses limites foi de 92,34% de linhas e 68,27% de ramos. Os valores foram arredondados para baixo para evitar oscilações de precisão sem permitir regressão relevante.
+
+O relatório navegável fica em `target/site/jacoco/index.html`. O mesmo diretório contém `jacoco.xml` e `jacoco.csv`. Linhas verdes foram executadas, linhas vermelhas não foram executadas e linhas amarelas possuem decisões parcialmente exercitadas.
+
+Para executar somente os testes durante o desenvolvimento, sem chegar à geração e à verificação do relatório:
+
+```powershell
 .\mvnw.cmd -Prelease-h2 test
 ```
+
+Para comprovar que o portão reprova uma cobertura abaixo do limite, é possível aplicar um valor temporário sem editar o projeto:
+
+```powershell
+.\mvnw.cmd -Prelease-h2 verify "-Djacoco.minimum.branch.coverage=1.00"
+```
+
+Esse comando deve falhar no `jacoco:check`. Execute novamente o comando normal depois da demonstração. Os limites versionados só devem aumentar após testes que protejam comportamentos relevantes; não reduza os valores nem exclua classes apenas para fazer o build passar.
 
 ### Backend com PostgreSQL
 
@@ -673,7 +727,7 @@ Use apenas um banco vazio e descartável:
 $env:DB_URL = "jdbc:postgresql://localhost:5432/bom_investidor_test"
 $env:DB_USERNAME = "bom_investidor_test"
 $env:DB_PASSWORD = "senha-exclusiva-de-teste"
-.\mvnw.cmd -Prelease-postgres test
+.\mvnw.cmd -Prelease-postgres clean verify
 ```
 
 Nunca aponte esse gate para dados pessoais ou de produção.
@@ -703,8 +757,10 @@ Os testes usam relógios controlados e dublês determinísticos. Chamadas reais 
 O GitHub Actions executa em pull requests e pushes para `dev`:
 
 1. formatação, lint, testes e build do frontend;
-2. testes backend com H2;
-3. testes de integração com PostgreSQL.
+2. testes e cobertura backend com H2;
+3. testes, migrações e cobertura backend com PostgreSQL.
+
+Os dois jobs backend disponibilizam o relatório JaCoCo como artefato, inclusive quando o portão de cobertura falha.
 
 Para corrigir uma falha do Prettier:
 

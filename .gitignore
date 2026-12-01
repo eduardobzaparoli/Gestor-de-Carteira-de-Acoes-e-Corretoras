@@ -44,3 +44,6 @@ frontend/coverage/
 frontend/playwright-report/
 frontend/test-results/
 frontend/*.tsbuildinfo
+
+### Graphify local ###
+graphify-out/

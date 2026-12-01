@@ -98,3 +98,17 @@ test("redireciona administrador para sua área sem expor finanças", async () =>
     screen.queryByRole("link", { name: /Abrir perfil/i }),
   ).not.toBeInTheDocument();
 });
+
+test("redireciona investidor que abre a área de administração", async () => {
+  setSession(investor);
+  server.use(
+    http.get("*/api/auth/me", () => HttpResponse.json(investor)),
+    http.get("*/api/portfolios", () => HttpResponse.json([])),
+    http.get("*/api/brokerages", () => HttpResponse.json([])),
+  );
+  renderApp(<App />, "/admin/usuarios");
+  expect(
+    await screen.findByRole("heading", { name: "Olá, Ana" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Gestão de usuários")).not.toBeInTheDocument();
+});

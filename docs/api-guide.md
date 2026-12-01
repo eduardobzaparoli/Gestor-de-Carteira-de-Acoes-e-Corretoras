@@ -2,7 +2,7 @@
 
 Com a aplicação em `http://localhost:8080`, o contrato fica em `/v3/api-docs` e a interface navegável em `/swagger-ui.html`.
 
-1. Cadastre uma conta em `POST /api/auth/register` ou autentique em `POST /api/auth/login`.
+1. Cadastre uma conta em `POST /api/auth/register` ou autentique em `POST /api/auth/login`. Cinco erros consecutivos de senha para a mesma conta bloqueiam novos logins por 15 minutos (`429 LOGIN_TEMPORARILY_LOCKED`); um login válido antes do limite zera a contagem.
 2. Envie o token nas rotas protegidas como `Authorization: Bearer <token>`.
 3. Cadastre uma corretora e crie uma carteira.
 4. Pesquise um ativo em `GET /api/assets/search` e use o `selectionId` retornado em `POST /api/assets` para incluí-lo no catálogo privado do investidor.
